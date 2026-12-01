@@ -7,7 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, ClassVar
 
-from .accounts import AccountStatus, BankAccount, Currency, normalize_account_number
+from .accounts import AccountStatus, AccountView, BankAccount, Currency, normalize_account_number
 from .audit import AuditLevel, AuditLog
 from .client import Client
 from .exceptions import (
@@ -146,7 +146,7 @@ class Bank:
 
     def unblock_client(self, client_id: str) -> None:
         client = self.get_client(client_id)
-        client.unblock()
+        client._unblock()
         self._failed_logins[client_id] = 0
 
     def authenticate_client(self, client_id: str, password: str) -> Client:
@@ -174,7 +174,7 @@ class Bank:
             f"неверный пароль, попытка {attempts}/{self.MAX_LOGIN_ATTEMPTS}",
         )
         if attempts >= self.MAX_LOGIN_ATTEMPTS:
-            client.block()
+            client._block()
             self._sessions.discard(client_id)
             self._flag(ActivityKind.CLIENT_BLOCKED, client_id, f"{attempts} неверных пароля подряд")
             raise ClientBlockedError(
@@ -208,7 +208,7 @@ class Bank:
         )
         self._accounts[account.account_number] = account
         self._account_owner[account.account_number] = client_id
-        client.add_account_number(account.account_number)
+        client._add_account_number(account.account_number)
         return account
 
     def close_account(
@@ -243,11 +243,11 @@ class Bank:
         return payout
 
     def freeze_account(self, account_number: str) -> None:
-        self.get_account(account_number).freeze()
+        self._get_account(account_number).freeze()
 
     def unfreeze_account(self, account_number: str) -> None:
         """Разморозка — решение банка. Клиент сам вызвать account.unfreeze() не может."""
-        account = self.get_account(account_number)
+        account = self._get_account(account_number)
         with self._bank_operation():
             account.unfreeze()
 
@@ -274,11 +274,15 @@ class Bank:
         )
         return accrued
 
-    def get_account(self, account_number: str) -> BankAccount:
-        account = self._accounts.get(self._normalize_number(account_number))
-        if account is None:
-            raise AccountNotFoundError(f"Счёт {account_number!r} не найден")
-        return account
+    def get_account(self, account_number: str) -> AccountView:
+        """Снимок счёта только для чтения. Деньги через него двигать нельзя."""
+        account = self._get_account(account_number)
+        return AccountView.of(account, self._account_owner[account.account_number])
+
+    def get_client_account(self, client_id: str, account_number: str) -> BankAccount:
+        """Живой счёт — только вошедшему владельцу. Чужой счёт: AccessDeniedError + журнал."""
+        self._require_session(client_id, "Доступ к счёту")
+        return self._get_owned_account(client_id, account_number)
 
     def search_accounts(
         self,
@@ -289,7 +293,7 @@ class Bank:
         currency: Currency | str | None = None,
         min_balance: Decimal | int | float | str | None = None,
         max_balance: Decimal | int | float | str | None = None,
-    ) -> list[BankAccount]:
+    ) -> list[AccountView]:
         if client_id is not None:
             self.get_client(client_id)
         wanted_type = None if account_type is None else self._resolve_account_type(account_type)
@@ -312,7 +316,7 @@ class Bank:
                 continue
             if high is not None and account.balance > high:
                 continue
-            found.append(account)
+            found.append(AccountView.of(account, self._account_owner[number]))
         return found
 
     def get_total_balance(self) -> dict[Currency, Decimal]:
@@ -461,8 +465,15 @@ class Bank:
             raise AccessDeniedError("Сначала войдите: authenticate_client()")
         return client
 
+    def _get_account(self, account_number: str) -> BankAccount:
+        """Живой счёт — только для внутренних частей банка (процессор и т.п.)."""
+        account = self._accounts.get(self._normalize_number(account_number))
+        if account is None:
+            raise AccountNotFoundError(f"Счёт {account_number!r} не найден")
+        return account
+
     def _get_owned_account(self, client_id: str, account_number: str) -> BankAccount:
-        account = self.get_account(account_number)
+        account = self._get_account(account_number)
         if self._account_owner[account.account_number] != client_id:
             self._flag(
                 ActivityKind.FOREIGN_ACCOUNT_ACCESS, client_id,

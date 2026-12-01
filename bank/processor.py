@@ -147,11 +147,11 @@ class TransactionProcessor:
 
     def _execute(self, tx: Transaction, now: datetime) -> None:
         # 1. Найти счета и проверить статусы.
-        sender = self._bank.get_account(tx.sender)
+        sender = self._bank._get_account(tx.sender)
         self._ensure_active(sender, "отправителя")
         receiver: BankAccount | None = None
         if tx.type is TransactionType.INTERNAL_TRANSFER:
-            receiver = self._bank.get_account(tx.receiver)
+            receiver = self._bank._get_account(tx.receiver)
             self._ensure_active(receiver, "получателя")
 
         # 2. Посчитать суммы: комиссия и конвертация.

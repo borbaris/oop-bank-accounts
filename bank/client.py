@@ -99,13 +99,16 @@ class Client:
             years -= 1
         return years
 
-    def block(self) -> None:
+    # Менять статус и список счетов может только банк — поэтому методы защищённые.
+    # Иначе заблокированный клиент мог бы вызвать client.unblock() сам.
+
+    def _block(self) -> None:
         self._status = ClientStatus.BLOCKED
 
-    def unblock(self) -> None:
+    def _unblock(self) -> None:
         self._status = ClientStatus.ACTIVE
 
-    def add_account_number(self, account_number: str) -> None:
+    def _add_account_number(self, account_number: str) -> None:
         if account_number in self._account_numbers:
             raise ValueError(f"Счёт {account_number} уже привязан к клиенту")
         self._account_numbers.append(account_number)

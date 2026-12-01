@@ -160,7 +160,7 @@ class ReportBuilder:
                 "accounts": [
                     {
                         "account": a.masked_number,
-                        "type": type(a).__name__,
+                        "type": a.account_type,
                         "currency": a.currency,
                         "balance": a.balance,
                         "total_value": a.total_value,
@@ -189,7 +189,7 @@ class ReportBuilder:
         stats = transaction_statistics(bank, self._processor, converter=self._converter)
         per_currency, total_rub = total_balance(bank, converter=self._converter)
         accounts = [bank.get_account(n) for c in bank.clients for n in c.account_numbers]
-        types = Counter(type(a).__name__ for a in accounts)
+        types = Counter(a.account_type for a in accounts)
         return Report(
             kind=ReportKind.BANK,
             title=f"Отчёт по банку «{bank.name}»",
@@ -399,7 +399,7 @@ class ReportBuilder:
                       for e in account.balance_history]
             events += [(moment, number, rub) for moment, rub in points]
             points.append((now, points[-1][1]))  # дотягиваем линию до момента отчёта
-            label = f"{type(account).__name__} {account.masked_number} ({account.currency})"
+            label = f"{account.account_type} {account.masked_number} ({account.currency})"
             ax.step([t for t, _ in points], [float(v) for _, v in points],
                     where="post", label=label, alpha=0.7)
 

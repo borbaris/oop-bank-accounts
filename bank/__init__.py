@@ -1,4 +1,4 @@
-from .accounts import AbstractAccount, AccountStatus, BalanceEntry, BankAccount, Currency, Owner
+from .accounts import AbstractAccount, AccountStatus, AccountView, BalanceEntry, BankAccount, Currency, Owner
 from .audit import AuditEntry, AuditLevel, AuditLog
 from .bank_system import Bank
 from .client import Client, ClientStatus
@@ -64,6 +64,7 @@ __all__ = [
     "AccountNotFoundError",
     "AccountStatus",
     "AccountStatusError",
+    "AccountView",
     "ActivityKind",
     "AssetType",
     "AuditEntry",

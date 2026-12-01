@@ -433,3 +433,41 @@ class BankAccount(AbstractAccount):
             f"balance=Decimal('{self._balance}'), currency={self._currency.value!r}, "
             f"account_number={self._account_number!r}, status={self._status.value!r})"
         )
+
+@dataclass(frozen=True, slots=True)
+class AccountView:
+    """Снимок счёта только для чтения — для отчётов, поиска и сотрудников банка.
+
+    Через него нельзя двигать деньги: у снимка нет deposit/withdraw.
+    Живой счёт выдаёт только Bank.get_client_account() — вошедшему владельцу.
+    """
+
+    account_number: str
+    account_type: str
+    owner_id: str
+    owner_name: str
+    currency: Currency
+    status: AccountStatus
+    balance: Decimal
+    available_balance: Decimal
+    total_value: Decimal
+    balance_history: tuple[BalanceEntry, ...]
+
+    @property
+    def masked_number(self) -> str:
+        return f"****{self.account_number[-4:]}"
+
+    @classmethod
+    def of(cls, account: BankAccount, owner_id: str) -> AccountView:
+        return cls(
+            account_number=account.account_number,
+            account_type=type(account).__name__,
+            owner_id=owner_id,
+            owner_name=account.owner.full_name,
+            currency=account.currency,
+            status=account.status,
+            balance=account.balance,
+            available_balance=account.available_balance,
+            total_value=account.total_value,
+            balance_history=account.balance_history,
+        )

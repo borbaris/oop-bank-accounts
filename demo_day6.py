@@ -418,7 +418,7 @@ def show_client(world: World, client_id: str) -> None:
     out("  💰 Счета:")
     for number in client.account_numbers:
         acc = bank.get_account(number)
-        out(f"     {type(acc).__name__:<17} {acc.masked_number}  "
+        out(f"     {acc.account_type:<17} {acc.masked_number}  "
             f"{money(acc.balance):>14} {acc.currency}  {acc.status.value}")
 
     out("  📜 История:")

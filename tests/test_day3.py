@@ -92,12 +92,17 @@ class ClientTests(unittest.TestCase):
 
     def test_account_numbers_are_read_only(self):
         c = make_client()
-        c.add_account_number("ABCD1234")
+        c._add_account_number("ABCD1234")  # так делает только банк
         self.assertEqual(c.account_numbers, ("ABCD1234",))
         with self.assertRaises(ValueError):
-            c.add_account_number("ABCD1234")
+            c._add_account_number("ABCD1234")
         with self.assertRaises(AttributeError):
             c.account_numbers.append("X")  # кортеж
+
+    def test_client_has_no_public_status_changers(self):
+        c = make_client()
+        for name in ("block", "unblock", "add_account_number"):
+            self.assertFalse(hasattr(c, name), name)
 
 
 class BankTestCase(unittest.TestCase):
@@ -237,8 +242,11 @@ class AccountManagementTests(BankTestCase):
         )
         self.assertEqual(acc.currency, "USD")
         self.assertEqual(acc.min_balance, D("500.00"))
-        self.assertIs(self.bank.get_account(acc.account_number), acc)
-        self.assertIs(self.bank.get_account(acc.account_number.lower()), acc)
+        self.assertIs(self.bank.get_client_account("CL-ANNA", acc.account_number), acc)
+        self.assertIs(self.bank.get_client_account("CL-ANNA", acc.account_number.lower()), acc)
+        view = self.bank.get_account(acc.account_number)
+        self.assertEqual((view.account_number, view.account_type, view.owner_id, view.balance),
+                         (acc.account_number, "SavingsAccount", "CL-ANNA", D("1000.00")))
 
     def test_open_errors(self):
         self.login()
@@ -446,6 +454,59 @@ class BankOnlyOperationsTests(BankTestCase):
             self.bank.unfreeze_account(self.acc.account_number)  # не заморожен — ошибка внутри
         with self.assertRaises(AccessDeniedError):
             self.acc._credit(D("1"))
+
+
+class NoLiveObjectsForStrangersTests(BankTestCase):
+    """Аудит после ревью 7: живой счёт и смена статуса клиента — только своим и банку."""
+
+    def setUp(self):
+        super().setUp()
+        self.login()
+        self.anna_acc = self.bank.open_account("CL-ANNA", balance=10_000)
+        self.number = self.anna_acc.account_number
+
+    def test_get_account_returns_read_only_view(self):
+        view = self.bank.get_account(self.number)  # Олег знает только номер
+        for method in ("withdraw", "deposit", "close", "unfreeze", "_debit", "_credit"):
+            self.assertFalse(hasattr(view, method), method)
+        with self.assertRaises(AttributeError):  # frozen
+            view.balance = D("0")
+        self.assertEqual(self.anna_acc.balance, D("10000.00"))
+
+    def test_search_returns_views(self):
+        found = self.bank.search_accounts(client_id="CL-ANNA")
+        self.assertEqual([v.account_number for v in found], [self.number])
+        self.assertFalse(hasattr(found[0], "withdraw"))
+
+    def test_view_is_a_snapshot(self):
+        view = self.bank.get_account(self.number)
+        self.anna_acc.withdraw(1_000)
+        self.assertEqual(view.balance, D("10000.00"))  # снимок не меняется
+        self.assertEqual(self.bank.get_account(self.number).balance, D("9000.00"))
+
+    def test_live_account_only_for_logged_in_owner(self):
+        self.assertIs(self.bank.get_client_account("CL-ANNA", self.number), self.anna_acc)
+        self.login("CL-OLEG", "oleg-pass")
+        with self.assertRaises(AccessDeniedError):
+            self.bank.get_client_account("CL-OLEG", self.number)
+        self.assertIn(ActivityKind.FOREIGN_ACCOUNT_ACCESS, self.kinds())
+        self.bank.logout("CL-ANNA")
+        with self.assertRaises(AccessDeniedError):
+            self.bank.get_client_account("CL-ANNA", self.number)
+
+    def test_blocked_client_cannot_unblock_self(self):
+        self.block_anna()
+        client = self.bank.get_client("CL-ANNA")
+        self.assertFalse(hasattr(client, "unblock"))
+        with self.assertRaises(ClientBlockedError):
+            self.login()
+        self.bank.unblock_client("CL-ANNA")  # только банк
+        self.assertIs(self.login(), self.anna)
+
+    def test_cannot_claim_foreign_account_number(self):
+        oleg = self.bank.get_client("CL-OLEG")
+        self.assertFalse(hasattr(oleg, "add_account_number"))
+        self.assertEqual(oleg.account_numbers, ())
 
 
 class CloseWithRemainderTests(BankTestCase):

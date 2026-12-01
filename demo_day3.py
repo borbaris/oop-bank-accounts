@@ -135,7 +135,7 @@ def main() -> None:
     }
     for label, filters in queries.items():
         found = bank.search_accounts(**filters)
-        numbers = ", ".join(f"{type(a).__name__} {a.masked_number}" for a in found) or "—"
+        numbers = ", ".join(f"{a.account_type} {a.masked_number}" for a in found) or "—"
         print(f"  {label:>20}: {numbers}")
 
     section("10. Итоги банка")
