@@ -61,7 +61,8 @@ class SavingsAccount(BankAccount):
         return self._balance
 
     def apply_monthly_interest(self) -> Decimal:
-        self._start_operation("Начисление процентов", by_client=False)
+        """В банке вызывается только из Bank.accrue_monthly_interest() — раз в месяц."""
+        self._start_operation("Начисление процентов", bank_only=True)
         interest = (self._balance * self._monthly_rate).quantize(_CENT, ROUND_HALF_UP)
         self._change_balance(interest, "Начисление процентов")
         return interest

@@ -169,7 +169,7 @@ class AbstractAccount(ABC):
         self._status = AccountStatus.FROZEN
 
     def unfreeze(self) -> None:
-        self._check_security("Разморозка счёта", by_client=False)
+        self._check_security("Разморозка счёта", bank_only=True)
         self._ensure_not_closed()
         if self._status is not AccountStatus.FROZEN:
             raise InvalidOperationError(f"Счёт {self.masked_number} не заморожен")
@@ -224,13 +224,15 @@ class AbstractAccount(ABC):
         self._balance += change
         self._history.append(BalanceEntry(self._clock(), operation, change, self._balance))
 
-    def _check_security(self, action: str, *, by_client: bool = True) -> None:
+    def _check_security(self, action: str, *, bank_only: bool = False) -> None:
+        """bank_only=True — служебное действие: разрешено, только если его выполняет
+        сам банк. Клиент со старым объектом счёта вызвать его не сможет."""
         if self._security is not None:
-            self._security(action, by_client)
+            self._security(action, bank_only)
 
-    def _start_operation(self, action: str, *, by_client: bool = True) -> None:
+    def _start_operation(self, action: str, *, bank_only: bool = False) -> None:
         """Вызывается первой строкой в каждом методе, который меняет счёт."""
-        self._check_security(action, by_client=by_client)
+        self._check_security(action, bank_only=bank_only)
         self._ensure_active()
 
     def _ensure_can_close(self) -> None:
@@ -387,12 +389,12 @@ class BankAccount(AbstractAccount):
         }
 
     def _debit(self, amount: Decimal) -> None:
-        self._start_operation("Списание по переводу", by_client=False)
+        self._start_operation("Списание по переводу", bank_only=True)
         self._ensure_funds(amount, available=self.available_balance)
         self._change_balance(-amount, "Списание по переводу")
 
     def _credit(self, amount: Decimal) -> None:
-        self._start_operation("Зачисление по переводу", by_client=False)
+        self._start_operation("Зачисление по переводу", bank_only=True)
         self._change_balance(amount, "Зачисление по переводу")
 
 

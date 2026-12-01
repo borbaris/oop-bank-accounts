@@ -82,7 +82,8 @@ def main() -> None:
     bank.authenticate_client("CL-OLEG", "oleg-pass-1")
     attempt("Заморозить счёт Олега", lambda: bank.freeze_account(o1.account_number))
     attempt("Снять с замороженного", lambda: o1.withdraw(100))
-    attempt("Разморозить", lambda: bank.unfreeze_account(o1.account_number))
+    attempt("Олег сам размораживает o1.unfreeze()", o1.unfreeze)
+    attempt("Банк размораживает", lambda: bank.unfreeze_account(o1.account_number))
     attempt("Анна закрывает счёт Олега", lambda: bank.close_account("CL-ANNA", o2.account_number))
     attempt("Анна закрывает свой счёт с деньгами",
             lambda: bank.close_account("CL-ANNA", a1.account_number))
@@ -102,6 +103,9 @@ def main() -> None:
     attempt("02:30 — проценты по вкладу", a2.apply_monthly_interest)
     clock.now = datetime(2026, 11, 13, 5, 0)
     attempt("05:00 — разморозить", lambda: bank.unfreeze_account(a2.account_number))
+    attempt("Анна сама начисляет проценты", a2.apply_monthly_interest)
+    attempt("Банк начисляет проценты за месяц", bank.accrue_monthly_interest)
+    attempt("Банк — ещё раз в том же месяце", bank.accrue_monthly_interest)
 
     section("7. Заблокированный клиент и старый объект счёта")
     for i in range(1, 4):

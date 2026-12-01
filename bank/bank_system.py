@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -55,6 +56,7 @@ class Bank:
         ActivityKind.CLIENT_BLOCKED,
         ActivityKind.FORGED_TRANSACTION,
         ActivityKind.HIGH_RISK_OPERATION,
+        ActivityKind.BANK_ONLY_OPERATION,
     })
     RISK_TO_AUDIT: ClassVar[dict[RiskLevel, AuditLevel]] = {
         RiskLevel.LOW: AuditLevel.INFO,
@@ -85,6 +87,8 @@ class Bank:
         self._audit = AuditLog(audit_path, clock=clock)
         self._risk = self.RISK_ANALYZER(self)
         self._assessments: dict[str, RiskAssessment] = {}
+        self._bank_operations = 0  # > 0 — сейчас банк сам выполняет служебное действие
+        self._interest_periods: set[tuple[int, int]] = set()  # (год, месяц) начисленных процентов
 
     @property
     def name(self) -> str:
@@ -199,7 +203,7 @@ class Bank:
             raise InvalidOperationError(f"Счёт {account.account_number} уже существует")
 
         account.attach_security(
-            lambda action, by_client: self._authorize(client_id, action, by_client=by_client),
+            lambda action, bank_only: self._authorize(client_id, action, bank_only=bank_only),
             clock=self._clock,
         )
         self._accounts[account.account_number] = account
@@ -242,7 +246,33 @@ class Bank:
         self.get_account(account_number).freeze()
 
     def unfreeze_account(self, account_number: str) -> None:
-        self.get_account(account_number).unfreeze()
+        """Разморозка — решение банка. Клиент сам вызвать account.unfreeze() не может."""
+        account = self.get_account(account_number)
+        with self._bank_operation():
+            account.unfreeze()
+
+    def accrue_monthly_interest(self) -> dict[str, Decimal]:
+        """Начислить проценты по всем активным вкладам. Не чаще раза в календарный месяц.
+
+        Возвращает {номер счёта: начисленная сумма}.
+        """
+        now = self._clock()
+        self._ensure_operating_hours("Начисление процентов", None)
+        period = (now.year, now.month)
+        if period in self._interest_periods:
+            raise InvalidOperationError(f"Проценты за {now:%m.%Y} уже начислены")
+
+        accrued: dict[str, Decimal] = {}
+        with self._bank_operation():
+            for number, account in self._accounts.items():
+                if isinstance(account, SavingsAccount) and account.status is AccountStatus.ACTIVE:
+                    accrued[number] = account.apply_monthly_interest()
+        self._interest_periods.add(period)
+        self._audit.log(
+            AuditLevel.INFO, "interest_accrued",
+            f"{now:%m.%Y}: вкладов {len(accrued)}, всего {sum(accrued.values(), Decimal('0.00'))}",
+        )
+        return accrued
 
     def get_account(self, account_number: str) -> BankAccount:
         account = self._accounts.get(self._normalize_number(account_number))
@@ -394,10 +424,32 @@ class Bank:
                 f"{action}: операции недоступны с 00:00 до 05:00 (сейчас {now:%H:%M})"
             )
 
-    def _authorize(self, client_id: str, action: str, *, by_client: bool = True) -> None:
+    @contextmanager
+    def _bank_operation(self) -> Iterator[None]:
+        """Внутри `with self._bank_operation():` банк сам выполняет служебные действия
+        над счетами (разморозка, проценты, движение денег по транзакциям).
+
+        Для внутренних частей банка (TransactionProcessor). Снаружи не вызывать.
+        """
+        self._bank_operations += 1
+        try:
+            yield
+        finally:
+            self._bank_operations -= 1
+
+    def _authorize(self, client_id: str, action: str, *, bank_only: bool = False) -> None:
+        """Единая проверка перед любым действием со счётом.
+
+        Обычное действие — нужен вход клиента и он не заблокирован.
+        Служебное (bank_only) — разрешено, только если его сейчас выполняет банк.
+        """
         self._ensure_operating_hours(action, client_id)
-        if by_client:
+        if not bank_only:
             self._require_session(client_id, action)
+        elif not self._bank_operations:
+            self._flag(ActivityKind.BANK_ONLY_OPERATION, client_id,
+                       f"{action}: попытка вызвать служебное действие банка напрямую")
+            raise AccessDeniedError(f"{action}: это может сделать только банк")
 
     def _require_session(self, client_id: str, action: str = "операция") -> Client:
         client = self.get_client(client_id)

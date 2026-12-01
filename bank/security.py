@@ -23,6 +23,7 @@ class ActivityKind(StrEnum):
     FOREIGN_ACCOUNT_ACCESS = "foreign_account_access"
     NIGHT_OPERATION = "night_operation"
     HIGH_RISK_OPERATION = "high_risk_operation"
+    BANK_ONLY_OPERATION = "bank_only_operation"
 
 
 @dataclass(frozen=True, slots=True)

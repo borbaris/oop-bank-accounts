@@ -6,6 +6,7 @@ from decimal import Decimal
 
 from bank import (
     AccessDeniedError,
+    AccountFrozenError,
     AccountNotFoundError,
     AccountStatus,
     ActivityKind,
@@ -353,7 +354,7 @@ class MoneyOperationsSecurityTests(BankTestCase):
 
     def test_day_operations_work(self):
         self.assertEqual(self.acc.deposit(10), D("1010.00"))
-        self.assertEqual(self.sav.apply_monthly_interest(), D("100.00"))
+        self.assertEqual(self.bank.accrue_monthly_interest(), {self.sav.account_number: D("100.00")})
 
     def test_blocked_client_cannot_use_old_account_object(self):
         self.block_anna()
@@ -372,10 +373,6 @@ class MoneyOperationsSecurityTests(BankTestCase):
             self.acc.withdraw(10)
         self.assertEqual(self.acc.balance, D("1000.00"))
 
-    def test_interest_needs_no_login(self):
-        self.bank.logout("CL-ANNA")
-        self.assertEqual(self.sav.apply_monthly_interest(), D("100.00"))
-
     def test_unfreeze_directly_at_night_is_blocked(self):
         self.bank.freeze_account(self.acc.account_number)
         self.clock.now = datetime(2026, 11, 13, 3, 0)
@@ -385,7 +382,70 @@ class MoneyOperationsSecurityTests(BankTestCase):
 
     def test_security_cannot_be_replaced(self):
         with self.assertRaises(InvalidOperationError):
-            self.acc.attach_security(lambda action, by_client: None)
+            self.acc.attach_security(lambda action, bank_only: None)
+
+
+class BankOnlyOperationsTests(BankTestCase):
+    """Ревью 7: служебные действия банка нельзя вызвать со старого объекта счёта."""
+
+    def setUp(self):
+        super().setUp()
+        self.login()
+        self.acc = self.bank.open_account("CL-ANNA", balance=1_000)
+        self.sav = self.bank.open_account("CL-ANNA", "savings", balance=10_000)
+
+    def test_client_cannot_unfreeze_own_account(self):
+        self.bank.freeze_account(self.acc.account_number)
+        with self.assertRaises(AccessDeniedError):
+            self.acc.unfreeze()  # днём, с активной сессией — всё равно нельзя
+        self.assertIs(self.acc.status, AccountStatus.FROZEN)
+        with self.assertRaises(AccountFrozenError):
+            self.acc.withdraw(100)
+        self.assertEqual(self.acc.balance, D("1000.00"))
+        self.assertIn(ActivityKind.BANK_ONLY_OPERATION, self.kinds())
+
+        self.bank.unfreeze_account(self.acc.account_number)  # банк — может
+        self.assertIs(self.acc.status, AccountStatus.ACTIVE)
+
+    def test_client_cannot_accrue_interest(self):
+        with self.assertRaises(AccessDeniedError):
+            self.sav.apply_monthly_interest()
+        self.block_anna()
+        for _ in range(3):  # заблокированная — тем более
+            with self.assertRaises(AccessDeniedError):
+                self.sav.apply_monthly_interest()
+        self.assertEqual(self.sav.balance, D("10000.00"))
+
+    def test_client_cannot_create_money_with_credit(self):
+        with self.assertRaises(AccessDeniedError):
+            self.acc._credit(D("1000000"))
+        with self.assertRaises(AccessDeniedError):
+            self.acc._debit(D("1"))
+        self.assertEqual(self.acc.balance, D("1000.00"))
+
+    def test_interest_once_per_month(self):
+        self.bank.logout("CL-ANNA")  # вход клиента не нужен — начисляет банк
+        self.assertEqual(self.bank.accrue_monthly_interest(), {self.sav.account_number: D("100.00")})
+        with self.assertRaises(InvalidOperationError):
+            self.bank.accrue_monthly_interest()  # повтор в том же месяце
+        self.assertEqual(self.sav.balance, D("10100.00"))
+
+        self.clock.now = datetime(2026, 12, 1, 10, 0)
+        self.assertEqual(self.bank.accrue_monthly_interest(), {self.sav.account_number: D("101.00")})
+
+    def test_interest_skips_frozen_and_respects_night(self):
+        self.bank.freeze_account(self.sav.account_number)
+        self.assertEqual(self.bank.accrue_monthly_interest(), {})
+        self.clock.now = datetime(2026, 12, 1, 3, 0)
+        with self.assertRaises(OperatingHoursError):
+            self.bank.accrue_monthly_interest()
+
+    def test_bank_operation_ends_after_block(self):
+        # после выхода из `with` банка служебный режим выключен, даже если была ошибка
+        with self.assertRaises(InvalidOperationError):
+            self.bank.unfreeze_account(self.acc.account_number)  # не заморожен — ошибка внутри
+        with self.assertRaises(AccessDeniedError):
+            self.acc._credit(D("1"))
 
 
 class CloseWithRemainderTests(BankTestCase):

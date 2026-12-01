@@ -171,15 +171,16 @@ class TransactionProcessor:
         if receiver is None and self._gateway is not None:
             self._gateway(tx)
 
-        # 5. Движение денег.
-        sender._debit(total)
-        if receiver is not None:
-            try:
-                receiver._credit(credit)
-            except BankError:
-                sender._credit(total)
-                raise
-        else:
+        # 5. Движение денег. Списание/зачисление — служебные действия банка.
+        with self._bank._bank_operation():
+            sender._debit(total)
+            if receiver is not None:
+                try:
+                    receiver._credit(credit)
+                except BankError:
+                    sender._credit(total)
+                    raise
+        if receiver is None:
             self._add(self._external_outflow, sender.currency, principal)
         if fee_charged:
             self._add(self._fee_income, sender.currency, fee_charged)
