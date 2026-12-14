@@ -21,6 +21,7 @@ class UrlState(StrEnum):
     PROCESSED = "processed"
     FAILED = "failed"
     MERGED = "merged"
+    BLOCKED = "blocked"
 
 
 @dataclass(slots=True)
@@ -48,7 +49,6 @@ class CrawlerQueue:
         self._changed = asyncio.Event()
 
     def add_url(self, url: str, priority: int = 0, *, depth: int = 0) -> bool:
-        """True — URL поставлен в очередь; False — он невалидный или уже встречался."""
         if not isinstance(url, str):
             raise TypeError(f"URL должен быть строкой, получено {type(url).__name__}")
         for name, value in (("priority", priority), ("depth", depth)):
@@ -87,6 +87,10 @@ class CrawlerQueue:
     def mark_failed(self, url: str, error: str) -> None:
         self._finish(url, UrlState.FAILED, str(error))
 
+    def mark_blocked(self, url: str, reason: str) -> None:
+        self._finish(url, UrlState.BLOCKED, str(reason))
+        self._handed_out -= 1
+
     def mark_seen(self, url: str) -> None:
         normalized = normalize_url(url)
         if normalized is None:
@@ -110,7 +114,14 @@ class CrawlerQueue:
 
     @property
     def failed(self) -> dict[str, str]:
-        return {url: e.error or "" for url, e in self._entries.items() if e.state is UrlState.FAILED}
+        return self._with_state(UrlState.FAILED)
+
+    @property
+    def blocked(self) -> dict[str, str]:
+        return self._with_state(UrlState.BLOCKED)
+
+    def _with_state(self, state: UrlState) -> dict[str, str]:
+        return {url: e.error or "" for url, e in self._entries.items() if e.state is state}
 
     def get_stats(self) -> dict[str, Any]:
         return {
@@ -119,6 +130,7 @@ class CrawlerQueue:
             "processed": self._counts[UrlState.PROCESSED],
             "failed": self._counts[UrlState.FAILED],
             "merged": self._counts[UrlState.MERGED],
+            "blocked": self._counts[UrlState.BLOCKED],
             "seen": len(self._entries),
             "handed_out": self._handed_out,
             "limit": self._max_urls,
