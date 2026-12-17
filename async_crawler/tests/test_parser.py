@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import logging
 import unittest
 
@@ -224,6 +226,38 @@ class TestBrokenHtml(unittest.IsolatedAsyncioTestCase):
             await parser.parse_html("<p>ok</p>", None)  # type: ignore[arg-type]
         with self.assertRaises(ValueError):
             HTMLParser(max_chars=0)
+
+
+class TestInlineParsing(unittest.IsolatedAsyncioTestCase):
+    async def test_small_documents_inline_large_in_thread(self) -> None:
+        import threading
+        seen: list[str] = []
+
+        class Spy(HTMLParser):
+            def _parse(self, html: str, url: str) -> dict:
+                seen.append(threading.current_thread().name)
+                return super()._parse(html, url)
+
+        parser = Spy(inline_limit=100)
+        await parser.parse_html("<title>мал</title>", PAGE_URL)
+        await parser.parse_html("<title>вел</title>" + "<p>x</p>" * 50, PAGE_URL)
+        self.assertEqual(seen[0], threading.current_thread().name, "маленький — в цикле событий")
+        self.assertNotEqual(seen[1], threading.current_thread().name, "большой — в отдельном потоке")
+
+    async def test_large_document_does_not_block_event_loop(self) -> None:
+        html = "<title>t</title>" + "<p>abc <a href='/x'>x</a></p>" * 20_000
+        ticks = 0
+
+        async def ticker() -> None:
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.001)
+                ticks += 1
+
+        task = asyncio.create_task(ticker())
+        await HTMLParser().parse_html(html, PAGE_URL)
+        task.cancel()
+        self.assertGreater(ticks, 5, "пока большой документ разбирается, цикл событий продолжает работать")
 
 
 class LocalSite:

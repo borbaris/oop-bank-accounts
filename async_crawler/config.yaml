@@ -1,0 +1,73 @@
+# Пример конфигурации краулера. Все разделы необязательны — у каждого поля есть значение по умолчанию.
+# Относительные пути считаются от папки этого файла.
+
+start:
+  urls:
+    - https://books.toscrape.com/
+  sitemaps: []               # явные адреса sitemap.xml — их URL станут стартовыми
+  discover_sitemaps: false   # искать sitemap стартовых сайтов в robots.txt и /sitemap.xml
+  max_sitemap_urls: 10000
+
+limits:
+  max_pages: 60
+  max_depth: 2
+  max_concurrent: 10
+  max_per_domain: 4          # не больше 4 одновременных запросов к одному сайту
+
+http:
+  user_agent: "StudyCrawler/1.0 (+educational project)"
+  connect_timeout: 5
+  read_timeout: 10
+  total_timeout: 30
+  proxy: null               # например http://127.0.0.1:8080
+  cookies: {}
+
+politeness:
+  respect_robots: true
+  rate_limit: 5              # запросов в секунду на домен; null — без ограничения
+  per_domain: true
+  min_delay: 0.0
+  jitter: 0.05
+
+retry:
+  max_retries: 2
+  backoff_factor: 2.0
+  base_delay: 0.5
+  max_delay: 30
+  timeout_factor: 1.5        # на каждом повторе таймауты в 1.5 раза длиннее
+
+circuit_breaker:
+  enabled: true
+  failure_threshold: 0.5     # отключить домен, если ≥ 50% ошибок…
+  min_requests: 5            # …среди хотя бы 5 запросов…
+  window: 30                 # …за последние 30 секунд
+  recovery_time: 30
+
+filters:
+  same_domain_only: true
+  include: []
+  exclude:
+    - "/login"
+
+storage:
+  - format: jsonl            # json | jsonl | csv | sqlite
+    path: results/day7/pages.jsonl
+  - format: sqlite
+    path: results/day7/crawler.db
+    batch_size: 100
+
+logging:
+  level: DEBUG               # в файл
+  console_level: WARNING     # в консоль
+  file: results/day7/crawler.log
+  max_bytes: 2000000         # ротация после 2 МБ
+  backup_count: 3
+  json: false
+
+report:
+  html: results/day7/report.html
+  json: results/day7/stats.json
+
+progress:
+  enabled: true
+  interval: 0.5

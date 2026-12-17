@@ -5,6 +5,7 @@ import itertools
 import logging
 import time
 from collections import Counter
+from contextvars import ContextVar
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -23,6 +24,7 @@ from .parser import HTMLParser, empty_page, normalize_url
 from .rate_limit import RateLimiter
 from .retry import RetryStrategy, current_retry
 from .robots import RobotsParser, product_token
+from .stats import CrawlerStats
 from .storage import DataStorage, page_to_record
 from .url_queue import CrawlerQueue
 
@@ -31,6 +33,9 @@ log = logging.getLogger("crawler")
 DEFAULT_USER_AGENT = "AsyncCrawler"
 
 ProgressCallback = Callable[[dict[str, Any]], None]
+
+# Для запроса robots.txt ответ 404 — норма (файла нет — ограничений нет), а не повод для WARNING.
+_missing_is_normal: ContextVar[bool] = ContextVar("missing_is_normal", default=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +74,9 @@ class AsyncCrawler:
         retry_strategy: RetryStrategy | None = None,
         circuit_breaker: CircuitBreaker | None = None,
         storage: DataStorage | None = None,
+        stats: CrawlerStats | None = None,
+        proxy: str | None = None,
+        cookies: Mapping[str, str] | None = None,
     ) -> None:
         if isinstance(max_concurrent, bool) or not isinstance(max_concurrent, int) or max_concurrent < 1:
             raise ValueError(f"max_concurrent должен быть целым ≥ 1, получено {max_concurrent!r}")
@@ -93,6 +101,9 @@ class AsyncCrawler:
         self._errors: list[dict[str, Any]] = []
         self._storage = storage
         self._storage_errors = 0
+        self._stats = stats or CrawlerStats()
+        self._proxy = proxy
+        self._cookies = dict(cookies or {})
         self._respect_robots = bool(respect_robots)
         self._robots = RobotsParser(self._download_robots)
         self._robots_blocked = 0
@@ -130,6 +141,10 @@ class AsyncCrawler:
     @property
     def failed_urls(self) -> dict[str, str]:
         return self._queue.failed
+
+    @property
+    def stats(self) -> CrawlerStats:
+        return self._stats
 
     @property
     def blocked_urls(self) -> dict[str, str]:
@@ -272,7 +287,8 @@ class AsyncCrawler:
             started = time.perf_counter()
             status: int | None = None
             try:
-                async with session.get(url, headers={"User-Agent": user_agent}, timeout=timeout) as response:
+                async with session.get(url, headers={"User-Agent": user_agent}, timeout=timeout,
+                                       proxy=self._proxy) as response:
                     status = response.status
                     response.raise_for_status()
                     content = await response.text(errors="replace")
@@ -292,15 +308,16 @@ class AsyncCrawler:
                 return FetchResult(url, status, content, None, elapsed, final_url, content_type, retry.attempt)
 
         elapsed = time.perf_counter() - started
-        log.warning("⚠️  %s — %s: %s (%.2f с) [%s, попытка %d]", url, error.kind.value, error.message, elapsed,
-                    type(error).__name__, retry.attempt)
+        level = logging.INFO if _missing_is_normal.get() and status in (404, 410) else logging.WARNING
+        log.log(level, "⚠️  %s — %s: %s (%.2f с) [%s, попытка %d]", url, error.kind.value, error.message, elapsed,
+                type(error).__name__, retry.attempt)
         return FetchResult(url, status, None, error, elapsed, attempts=retry.attempt)
 
     async def fetch_and_parse(self, url: str) -> dict[str, Any]:
         result = await self.fetch(url)
         if result.error is not None:
             page = empty_page(result.url)
-            page.update(final_url=None, status=result.status, error=result.error.to_dict())
+            page.update(final_url=None, status=result.status, error=result.error.to_dict(), elapsed=result.elapsed)
             return page
 
         assert result.content is not None
@@ -313,14 +330,15 @@ class AsyncCrawler:
             log.error("📄 %s — ParseError: %s", result.url, error.message)
             self._remember_error(error)
             page = empty_page(result.url)
-            page.update(final_url=base, status=result.status, error=error.to_dict())
+            page.update(final_url=base, status=result.status, error=error.to_dict(), elapsed=result.elapsed)
             return page
         if result.content_type and "html" not in result.content_type:
             message = f"ответ не HTML ({result.content_type}) — разобран как есть"
             log.warning("⚠️  %s — %s", result.url, message)
             page["warnings"].insert(0, message)
         page.update(url=result.url, final_url=base, status=result.status, error=None,
-                    content_type=result.content_type, crawled_at=datetime.now(UTC).isoformat())
+                    content_type=result.content_type, crawled_at=datetime.now(UTC).isoformat(),
+                    elapsed=result.elapsed)
         return page
 
     async def crawl(
@@ -350,6 +368,7 @@ class AsyncCrawler:
         self._queue = CrawlerQueue(max_urls=max_pages, max_per_domain=self._max_per_domain)
         self._visited, self._processed, self._skipped = set(), {}, Counter()
         self._crawl_started, self._crawl_finished = time.perf_counter(), None
+        self._stats.start()
         try:
             for url in start:
                 if self._queue.add_url(url, depth=0):
@@ -368,6 +387,7 @@ class AsyncCrawler:
         finally:
             self._crawl_finished = time.perf_counter()
             self._crawling = False
+            self._stats.stop()
             await self._flush_storage()
         return self.processed_urls
 
@@ -388,6 +408,7 @@ class AsyncCrawler:
             circuit=self._breaker.get_stats() if self._breaker else {},
             storage=(self._storage.get_stats() if self._storage else {}) | {"crawler_errors": self._storage_errors},
             robots_blocked_total=self._robots_blocked,
+            summary=self._stats.summary(),
         )
         return stats
 
@@ -400,14 +421,20 @@ class AsyncCrawler:
             except Exception as exc:
                 log.exception("💥 %s — непредвиденная ошибка", url)
                 self._queue.mark_failed(url, f"{type(exc).__name__}: {exc}")
+                self._stats.record_failure(url, None, type(exc).__name__)
                 continue
 
-            if page["error"] is not None and page["error"]["kind"] == ErrorKind.ROBOTS:
-                self._queue.mark_blocked(url, page["error"]["message"])
+            error = page["error"]
+            if error is not None and error["kind"] == ErrorKind.ROBOTS:
+                self._queue.mark_blocked(url, error["message"])
+                self._stats.record_blocked(url)
                 continue
-            if page["error"] is not None:
-                self._queue.mark_failed(url, f"{page['error']['type']}: {page['error']['message']}")
+            if error is not None:
+                self._queue.mark_failed(url, f"{error['type']}: {error['message']}")
+                self._stats.record_failure(url, page["status"], error["type"], elapsed=page.get("elapsed", 0.0))
                 continue
+            self._stats.record_success(url, page["status"], elapsed=page.get("elapsed", 0.0), depth=depth,
+                                       content_type=page.get("content_type"))
 
             final = normalize_url(page["final_url"] or url)
             if final is not None and final != url:
@@ -471,7 +498,11 @@ class AsyncCrawler:
         self._errors.append({"url": error.url, **error.to_dict()})
 
     async def _download_robots(self, robots_url: str) -> tuple[int | None, str | None]:
-        result = await self._fetch_with_retries(robots_url, self.user_agent)
+        token = _missing_is_normal.set(True)
+        try:
+            result = await self._fetch_with_retries(robots_url, self.user_agent)
+        finally:
+            _missing_is_normal.reset(token)
         return result.status, result.content
 
     @property
@@ -512,6 +543,7 @@ class AsyncCrawler:
             )
             self._session = aiohttp.ClientSession(
                 connector=connector,
+                cookies=self._cookies,
                 timeout=self._timeout,
                 headers={"User-Agent": self.user_agent},
             )

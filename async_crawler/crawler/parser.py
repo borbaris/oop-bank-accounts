@@ -37,17 +37,24 @@ def empty_page(url: str) -> dict[str, Any]:
 
 
 class HTMLParser:
-    def __init__(self, *, features: str = "lxml", max_chars: int = 5_000_000) -> None:
+    def __init__(self, *, features: str = "lxml", max_chars: int = 5_000_000, inline_limit: int = 8_000) -> None:
         if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 1:
             raise ValueError(f"max_chars должен быть целым ≥ 1, получено {max_chars!r}")
+        if isinstance(inline_limit, bool) or not isinstance(inline_limit, int) or inline_limit < 0:
+            raise ValueError(f"inline_limit должен быть целым ≥ 0, получено {inline_limit!r}")
         self._features = features
         self._max_chars = max_chars
+        self._inline_limit = inline_limit
 
     async def parse_html(self, html: str, url: str) -> dict[str, Any]:
         if not isinstance(html, str):
             raise TypeError(f"html должен быть строкой, получено {type(html).__name__}")
         if not isinstance(url, str):
             raise TypeError(f"url должен быть строкой, получено {type(url).__name__}")
+        if len(html) <= self._inline_limit:
+            # Маленький документ разбирается за доли миллисекунды — передача в поток стоит дороже
+            # самого разбора (бенчмарк: +18% страниц/с). Большие уходят в поток, чтобы не стопорить цикл.
+            return self._parse(html, url)
         return await asyncio.to_thread(self._parse, html, url)
 
     def _parse(self, html: str, url: str) -> dict[str, Any]:

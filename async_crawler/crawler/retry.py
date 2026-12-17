@@ -229,4 +229,4 @@ def _log_give_up(exc: BaseException, where: str, attempt: int, retryable: bool) 
         log.error("❌ %s — %s: %s; лимит повторов исчерпан, попыток: %d", where, type(exc).__name__,
                   _message(exc), attempt)
     else:
-        log.warning("❌ %s — %s: %s; не повторяем (попытка %d)", where, type(exc).__name__, _message(exc), attempt)
+        log.info("❌ %s — %s: %s; не повторяем (попытка %d)", where, type(exc).__name__, _message(exc), attempt)

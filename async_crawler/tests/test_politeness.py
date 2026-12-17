@@ -403,6 +403,16 @@ class TestPoliteCrawler(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.site.paths(), ["/robots.txt"], "robots.txt 500 — не трогаем сайт")
         self.assertEqual(len(crawler.blocked_urls), 1)
 
+    async def test_missing_robots_is_not_a_warning(self) -> None:
+        self.site.robots = (404, "")
+        with self.assertLogs("crawler", level="INFO") as logs:
+            async with self.crawler() as crawler:
+                await crawler.fetch(self.site.base + "/a")
+                await crawler.fetch(self.site.base + "/missing")
+        warnings = [line for line in logs.output if line.startswith(("WARNING", "ERROR"))]
+        self.assertFalse(any("robots.txt" in line for line in warnings), warnings)
+        self.assertTrue(any("/missing" in line for line in warnings), "обычный 404 — по-прежнему WARNING")
+
     async def test_fetch_url_also_respects_robots(self) -> None:
         async with self.crawler() as crawler:
             with self.assertRaises(FetchError) as ctx:
